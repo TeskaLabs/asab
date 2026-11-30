@@ -517,6 +517,8 @@ class AsyncIOHandler(logging.Handler):
 		self._address = address
 		self._loop = loop
 
+		self.MessageLen = Config["logging:syslog"].getint("frame_size", 8192)
+
 		self._socket = None
 		self._reporting_error = False
 		self._reset()
