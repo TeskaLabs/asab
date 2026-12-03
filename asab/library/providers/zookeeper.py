@@ -205,6 +205,7 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 
 		await self._install_disabled_watch()
 		await self._install_subscription_watches()
+		await self._install_tenants_discovery_watch()
 		await self._set_ready()
 
 
@@ -653,7 +654,6 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 
 		for (target, path) in list(self.Subscriptions):
 			await self._install_subscription_watch(target, path)
-		await self._install_tenants_discovery_watch()
 
 	async def _get_personals(self) -> typing.List[str]:
 		"""
