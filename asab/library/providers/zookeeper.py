@@ -204,7 +204,6 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 			return
 
 		await self._install_disabled_watch()
-		await self._remove_watches()
 		await self._install_subscription_watches()
 		await self._set_ready()
 
@@ -223,20 +222,24 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 			return
 		self.App.TaskService.schedule(self.Library._read_disabled(publish_changes=True))
 
+	def _zk_reinstate_watch(self, path, watch, mode):
+		"""Remove watches on `path`, then register `watch`."""
+		try:
+			self.ZooKeeper.Client.remove_all_watches(
+				path,
+				kazoo.protocol.states.WatcherType.ANY,
+			)
+		except kazoo.exceptions.ZookeeperError:
+			pass
+		self.ZooKeeper.Client.add_watch(path, watch, mode)
+
 	async def _install_disabled_watch(self):
 		"""Register a persistent watch on `/.disabled.yaml` (remove first on reconnect)."""
 		if self.ZooKeeper is None:
 			return
 
 		def install():
-			try:
-				self.ZooKeeper.Client.remove_all_watches(
-					self.DisabledNodePath,
-					kazoo.protocol.states.WatcherType.ANY,
-				)
-			except kazoo.exceptions.ZookeeperError:
-				pass
-			self.ZooKeeper.Client.add_watch(
+			self._zk_reinstate_watch(
 				self.DisabledNodePath,
 				self._on_disabled_changed,
 				kazoo.protocol.states.AddWatchMode.PERSISTENT,
@@ -270,7 +273,7 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 			return
 
 		def install():
-			self.ZooKeeper.Client.add_watch(
+			self._zk_reinstate_watch(
 				self.TenantsPath,
 				self._on_tenants_discovery,
 				kazoo.protocol.states.AddWatchMode.PERSISTENT_RECURSIVE,
@@ -549,52 +552,6 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 			if target == "tenant":
 				await self._install_tenants_discovery_watch()
 
-	async def _remove_watches(self):
-		"""
-		Remove persistent recursive watches for current subscriptions before reinstalling them after a ZooKeeper reconnect, so callbacks are not registered twice.
-		"""
-		if self.ZooKeeper is None:
-			return
-
-		self.InstalledWatchRoots.clear()
-
-		if any(target == "tenant" for target, _ in self.Subscriptions):
-			def remove_tenants_watches():
-				try:
-					self.ZooKeeper.Client.remove_all_watches(self.TenantsPath, kazoo.protocol.states.WatcherType.ANY)
-				except kazoo.exceptions.ZookeeperError:
-					pass
-
-			try:
-				await self.ZooKeeper.ProactorService.execute(remove_tenants_watches)
-			except kazoo.exceptions.ConnectionClosedError:
-				return
-
-		processed_zk_roots = set()
-		for (target, path) in list(self.Subscriptions):
-			for actual_path in self.SubscriptionActualPaths.get((target, path), []):
-				zk_root = (self.BasePath + actual_path).rstrip("/")
-				if not zk_root:
-					zk_root = "/"
-				if zk_root in processed_zk_roots:
-					continue
-				processed_zk_roots.add(zk_root)
-
-				def remove(zk_root=zk_root):
-					try:
-						self.ZooKeeper.Client.remove_all_watches(
-							zk_root,
-							kazoo.protocol.states.WatcherType.ANY,
-						)
-					except kazoo.exceptions.ZookeeperError:
-						# No watch on this path or node missing — safe to continue.
-						pass
-
-				try:
-					await self.ZooKeeper.ProactorService.execute(remove)
-				except kazoo.exceptions.ConnectionClosedError:
-					return
-
 	async def _install_subscription_watch(self, target, path):
 		"""
 		Register persistent recursive watch for a library subscription.
@@ -616,7 +573,7 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 				def on_watch(event, subscribed_path=subscribed_path):
 					self._on_library_changed(event, subscribed_path)
 
-				self.ZooKeeper.Client.add_watch(
+				self._zk_reinstate_watch(
 					zk_root,
 					on_watch,
 					kazoo.protocol.states.AddWatchMode.PERSISTENT_RECURSIVE,
@@ -691,6 +648,8 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 		"""
 		if self.ZooKeeper is None:
 			return
+
+		self.InstalledWatchRoots.clear()
 
 		for (target, path) in list(self.Subscriptions):
 			await self._install_subscription_watch(target, path)
