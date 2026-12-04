@@ -232,8 +232,13 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 				path,
 				kazoo.protocol.states.WatcherType.ANY,
 			)
-		except kazoo.exceptions.ZookeeperError:
+		except kazoo.exceptions.NoWatcherError:
 			pass
+		except kazoo.exceptions.ZookeeperError:
+			L.warning(
+				"Failed to remove watches on `{}`".format(path),
+				struct_data={"path": path},
+			)
 		self.ZooKeeper.Client.add_watch(path, watch, mode)
 
 	async def _install_disabled_watch(self):
