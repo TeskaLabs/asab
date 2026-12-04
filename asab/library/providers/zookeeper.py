@@ -224,7 +224,9 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 		self.App.TaskService.schedule(self.Library._read_disabled(publish_changes=True))
 
 	def _zk_reinstate_watch(self, path, watch, mode):
-		"""Remove watches on `path`, then register `watch`."""
+		"""
+		Remove watches on `path`, then register `watch`.
+		"""
 		try:
 			self.ZooKeeper.Client.remove_all_watches(
 				path,
@@ -235,7 +237,9 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 		self.ZooKeeper.Client.add_watch(path, watch, mode)
 
 	async def _install_disabled_watch(self):
-		"""Register a persistent watch on `/.disabled.yaml` (remove first on reconnect)."""
+		"""
+		Register a persistent watch on `/.disabled.yaml` (remove first on reconnect).
+		"""
 		if self.ZooKeeper is None:
 			return
 
