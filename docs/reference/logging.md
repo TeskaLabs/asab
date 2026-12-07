@@ -245,6 +245,53 @@ The default value is `3` on Linux and `m` on Mac OSX.
 
 The default value is a `/dev/log` on Linux or `/var/run/syslog` on Mac OSX.
 
+### Syslog over TCP
+
+A `tcp://` address sends each record over a TCP connection. The host defaults to `localhost`, and the port defaults to `514` when it is omitted.
+
+```ini
+[logging:syslog]
+enabled=true
+format=5
+address=tcp://syslog.server.lan:1514/
+frame_size=8192
+reconnect_interval=5
+```
+
+`format` selects the syslog message itself (`3`, `5`, `5micro`, or `m`). TCP framing is separate from that choice.
+
+On TCP, and on a UNIX stream socket (`unix-connect://`), each record is framed with [RFC 6587](https://datatracker.ietf.org/doc/html/rfc6587) octet counting:
+
+```
+MSG-LEN SP SYSLOG-MSG
+```
+
+`MSG-LEN` is the ASCII decimal number of octets in `SYSLOG-MSG`. The space that follows it is required and is not included in the count. The receiver reads the length, skips that one space, and takes exactly that many following bytes as one syslog message. A newline inside the message, such as a traceback, does not start another record.
+
+Datagram transports (`udp://`, `unix-sendto://`, and a path such as `/dev/log`) send `SYSLOG-MSG` without this length prefix.
+
+!!! example "One warning written to the TCP connection"
+
+    `SYSLOG-MSG` is 90 octets:
+
+    ```
+    <132>1 2026-12-07T10:48:00.123Z myhost myapp 4242 myapp.mod [log l="WARNING"] Disk is full
+    ```
+
+    The bytes on the socket are the length, one space, and those 90 octets:
+
+    ```
+    90 <132>1 2026-12-07T10:48:00.123Z myhost myapp 4242 myapp.mod [log l="WARNING"] Disk is full
+    ```
+
+    `<132>` is only the syslog priority for this example (facility 16, severity warning).
+
+The BSD and macOS formatters (`format=3` and `format=m`) append a trailing NUL. That NUL is removed before the length is counted, so it is not part of `SYSLOG-MSG`.
+
+`frame_size` is the maximum size of one frame, including `MSG-LEN`, the space, and `SYSLOG-MSG`. A longer record is discarded. The default is 8192 bytes.
+
+`reconnect_interval` is the number of seconds to wait before opening the TCP connection again after a failed attempt or a closed connection. Attempts continue until a connection succeeds. The default is 5.
+
 ## Logging of obsolete features
 
 It proved to be essential to inform operators about features that are going to be obsoleted.
