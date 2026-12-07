@@ -286,7 +286,7 @@ Datagram transports (`udp://`, `unix-sendto://`, and a path such as `/dev/log`) 
 
     `<132>` is only the syslog priority for this example (facility 16, severity warning).
 
-The BSD and macOS formatters (`format=3` and `format=m`) append a trailing NUL. That NUL is removed before the length is counted, so it is not part of `SYSLOG-MSG`.
+The BSD and macOS formatters (`format=3` and `format=m`) append a trailing NUL. That NUL is removed before the length is counted, including when exception text is appended after it, so it is not part of `SYSLOG-MSG`.
 
 `frame_size` is the maximum size of one frame, including `MSG-LEN`, the space, and `SYSLOG-MSG`. A longer record is discarded. The default is 8192 bytes.
 

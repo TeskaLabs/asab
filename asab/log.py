@@ -577,18 +577,28 @@ class AsyncIOHandler(logging.Handler):
 		`reconnect=False`. Recovery from a failed handshake or a peer close
 		passes `reconnect=True`, which retries through `_connect` after
 		`logging:syslog` `reconnect_interval` seconds until a connection is up.
+
+		The handler lock is held across the frame rewind and the socket close.
+		`emit` updates the pending frame and its offset under the same lock, so
+		a reset cannot observe a partial write before that offset is stored.
+		A stored frame is rewound to offset 0 before reconnect, and the new
+		socket sends it from the beginning.
 		"""
-		self._write_ready = False
-		# The dropped stream took any prefix already written, so resend the whole frame.
-		if self._unsent is not None:
-			self._unsent_offset = 0
-		if self._socket is not None:
-			self._loop.remove_writer(self._socket)
-			self._loop.remove_reader(self._socket)
-			self._socket.close()
-			self._socket = None
-		if reconnect:
-			self._schedule_reconnect()
+		self.acquire()
+		try:
+			self._write_ready = False
+			# The dropped stream took any prefix already written, so resend the whole frame.
+			if self._unsent is not None:
+				self._unsent_offset = 0
+			if self._socket is not None:
+				self._loop.remove_writer(self._socket)
+				self._loop.remove_reader(self._socket)
+				self._socket.close()
+				self._socket = None
+			if reconnect:
+				self._schedule_reconnect()
+		finally:
+			self.release()
 
 
 	def _schedule_reconnect(self):
@@ -740,7 +750,13 @@ class AsyncIOHandler(logging.Handler):
 
 
 	def _flush_outbound(self):
-		"""Finish the in-progress frame, then queued frames. Stop when the socket would block."""
+		"""Finish the in-progress frame, then queued frames.
+
+		Stop when the socket would block. A fatal stream error keeps the active
+		frame, closes the socket, and stops the flush; `_reset` rewinds that
+		frame so reconnect sends it from the beginning. A datagram error is
+		logged and dropped. `BlockingIOError` keeps the offset on this socket.
+		"""
 		while True:
 			if self._unsent is None:
 				if self._queue.empty():
@@ -750,6 +766,10 @@ class AsyncIOHandler(logging.Handler):
 
 			started = self._unsent_offset
 			offset, err = self._write_from(self._unsent, started)
+			if err is not None and self._type == socket.SOCK_STREAM:
+				self._log_send_error(err, self._unsent, offset)
+				self._reset(reconnect=True)
+				return
 			if err is not None and offset == started:
 				failed = self._unsent
 				self._unsent = None
@@ -826,9 +846,11 @@ class AsyncIOHandler(logging.Handler):
 		try:
 			msg = self.format(record).encode('utf-8')
 			if self._type == socket.SOCK_STREAM:
-				# The NUL trailer of some formats is a framing delimiter and must not be part of an octet-counted frame
-				if msg.endswith(b'\000'):
-					msg = msg[:-1]
+				# BSD and macOS formats end with a NUL framing delimiter. Exception
+				# and stack text are appended after it, so it is not always the last byte.
+				nul = msg.rfind(b'\000')
+				if nul != -1 and (nul == len(msg) - 1 or msg[nul + 1:nul + 2] == b'\n'):
+					msg = msg[:nul] + msg[nul + 1:]
 				msg = ("{} ".format(len(msg))).encode('ascii') + msg
 
 			if len(msg) > self.MaxMessageLen:
