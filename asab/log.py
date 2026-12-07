@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import errno
 import logging
 import logging.handlers
 import json
@@ -534,7 +535,8 @@ class AsyncIOHandler(logging.Handler):
 
 
 	def _error(self, message, struct_data):
-		"""Report a syslog failure without re-entering this handler.
+		"""
+		Report a syslog failure without re-entering this handler.
 
 		`L` propagates to the root logger, which delivers the record back here.
 		`emit` skips it while `_reporting_error` is set so a broken socket cannot
@@ -608,8 +610,14 @@ class AsyncIOHandler(logging.Handler):
 
 		Behavior:
 			- Immediate connection: Registers `_on_write` and `_on_read` callbacks.
-			- Async handshake (`BlockingIOError` / `EINPROGRESS`): Registers only
+			- Async handshake (`BlockingIOError` with `EINPROGRESS`): Registers only
 				`_on_connect_complete` as a writer.
+			- Unix-stream `EAGAIN`: `connect()` did not start a handshake because the
+				listen backlog is full. The socket stays unconnected, is reported
+				writable, and `SO_ERROR` stays 0, so the completion callback would
+				treat the failure as success. `connect()` on that same socket does
+				not recover. Logs the error, closes the socket, and schedules another
+				attempt.
 			- Failure: Logs the error (bypassing this handler), closes the socket,
 				and schedules another attempt.
 
@@ -628,7 +636,15 @@ class AsyncIOHandler(logging.Handler):
 			self._socket = socket.socket(self._family, self._type)
 			self._socket.setblocking(0)
 			self._socket.connect(self._address)
-		except BlockingIOError:
+		except BlockingIOError as exc:
+			if (
+				exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
+				and self._family == socket.AF_UNIX
+				and self._type == socket.SOCK_STREAM
+			):
+				self._error("Error when opening syslog connection", struct_data={"target": self._address, "error": str(exc)})
+				self._reset(reconnect=True)
+				return
 			self._loop.add_writer(self._socket, self._on_connect_complete)
 			return
 		except Exception as e:
