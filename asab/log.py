@@ -518,9 +518,11 @@ class AsyncIOHandler(logging.Handler):
 		self._loop = loop
 
 		self.MaxMessageLen = Config["logging:syslog"].getint("frame_size", 8192)
+		self._reconnect_interval = Config["logging:syslog"].getfloat("reconnect_interval", 5)
 
 		self._socket = None
 		self._reporting_error = False
+		self._reconnect_handle = None
 		self._reset()
 
 		self._queue = queue.Queue()
@@ -541,13 +543,36 @@ class AsyncIOHandler(logging.Handler):
 			self.release()
 
 
-	def _reset(self):
+	def _reset(self, reconnect=False):
+		"""Close the socket and optionally schedule a reconnect.
+
+		Cleanup from initialization and from the start of `_connect` passes
+		`reconnect=False`. Recovery from a failed handshake or a peer close
+		passes `reconnect=True`, which retries through `_connect` after
+		`logging:syslog` `reconnect_interval` seconds until a connection is up.
+		"""
 		self._write_ready = False
 		if self._socket is not None:
 			self._loop.remove_writer(self._socket)
 			self._loop.remove_reader(self._socket)
 			self._socket.close()
 			self._socket = None
+		if reconnect:
+			self._schedule_reconnect()
+
+
+	def _schedule_reconnect(self):
+		if self._reconnect_handle is not None:
+			return
+		self._reconnect_handle = self._loop.call_later(
+			self._reconnect_interval, self._connect, self._loop
+		)
+
+
+	def _cancel_reconnect(self):
+		if self._reconnect_handle is not None:
+			self._reconnect_handle.cancel()
+			self._reconnect_handle = None
 
 
 	def _connect(self, loop):
@@ -557,7 +582,8 @@ class AsyncIOHandler(logging.Handler):
 			- Immediate connection: Registers `_on_write` and `_on_read` callbacks.
 			- Async handshake (`BlockingIOError` / `EINPROGRESS`): Registers only
 				`_on_connect_complete` as a writer.
-			- Failure: Logs the error (bypassing this handler) and aborts.
+			- Failure: Logs the error (bypassing this handler), closes the socket,
+				and schedules another attempt.
 
 		Note:
 			Reader registration is deferred during async handshakes because a failed
@@ -565,6 +591,9 @@ class AsyncIOHandler(logging.Handler):
 			writable; firing `_on_read` early would close the socket and leave a
 			dangling writer callback on the event loop.
 		"""
+		# Drop a pending retry. This attempt owns the connection from here;
+		# a later failure schedules the next one.
+		self._cancel_reconnect()
 		self._reset()
 
 		try:
@@ -576,6 +605,7 @@ class AsyncIOHandler(logging.Handler):
 			return
 		except Exception as e:
 			self._error("Error when opening syslog connection", struct_data={"target": self._address, "error": str(e)})
+			self._reset(reconnect=True)
 			return
 
 		self._loop.add_writer(self._socket, self._on_write)
@@ -591,7 +621,7 @@ class AsyncIOHandler(logging.Handler):
 			2. Queries `SO_ERROR` via `getsockopt`, since writability alone
 				indicates completion rather than success.
 			3. Calls `_on_write` if `SO_ERROR == 0`, or logs the error
-				(bypassing this handler) and calls `_reset`.
+				(bypassing this handler) and reconnects via `_reset`.
 		"""
 		if self._socket is None:
 			return
@@ -600,11 +630,11 @@ class AsyncIOHandler(logging.Handler):
 			err = self._socket.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
 		except OSError as e:
 			self._error("Error when opening syslog connection", struct_data={"target": self._address, "error": str(e)})
-			self._reset()
+			self._reset(reconnect=True)
 			return
 		if err != 0:
 			self._error("Error when opening syslog connection", struct_data={"target": self._address, "error": os.strerror(err)})
-			self._reset()
+			self._reset(reconnect=True)
 			return
 		self._on_write()
 
@@ -612,11 +642,13 @@ class AsyncIOHandler(logging.Handler):
 		"""Mark the connection ready, register the reader, and flush queued messages.
 
 		Steps:
-			1. Sets `_write_ready = True` and removes the active writer callback.
-			2. Registers `_on_read` on the event loop to monitor the connection.
-			3. Drains `_queue` via `sendall`, logging any failed messages and
+			1. Cancels any pending reconnect and sets `_write_ready = True`.
+			2. Removes the active writer callback.
+			3. Registers `_on_read` on the event loop to monitor the connection.
+			4. Drains `_queue` via `sendall`, logging any failed messages and
 				tracebacks (bypassing this handler) as a fallback.
 		"""
+		self._cancel_reconnect()
 		self._write_ready = True
 		self._loop.remove_writer(self._socket)
 		self._loop.add_reader(self._socket, self._on_read)
@@ -647,7 +679,7 @@ class AsyncIOHandler(logging.Handler):
 		if len(data) == 0 and self._type == socket.SOCK_STREAM:
 			# Peer closed the connection; the socket would stay readable forever otherwise
 			self._error("Syslog connection closed by peer", struct_data={"target": self._address})
-			self._reset()
+			self._reset(reconnect=True)
 		# We receive "something" ... let's ignore that!
 
 

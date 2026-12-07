@@ -83,6 +83,8 @@ class ConfigParser(configparser.ConfigParser):
 			# TODO: "facility": 'local1',
 			"address": _syslog_sockets.get(platform.system(), "/dev/log"),
 			"format": _syslog_format.get(platform.system(), "3"),
+			# Seconds between reconnect attempts after a failed or dropped syslog connection
+			"reconnect_interval": 5,
 		},
 
 		"logging:file": {
