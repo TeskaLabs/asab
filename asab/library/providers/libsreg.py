@@ -119,13 +119,11 @@ class LibsRegLibraryProvider(FileSystemLibraryProvider):
 		)
 
 		os.makedirs(os.path.join(self.RepoPath), exist_ok=True)
-
-		# Content is nearly constant and changes are signaled by pull/etag, not local watches.
 		super().__init__(
 			library, self.RepoPath, layer,
 			source=source,
 			set_ready=False,
-			enable_inotify=False,
+			enable_inotify=True,
 		)
 
 		self.PullLock = asyncio.Lock()
@@ -309,3 +307,4 @@ class LibsRegLibraryProvider(FileSystemLibraryProvider):
 
 	async def subscribe(self, path, target: typing.Union[str, tuple, None] = None):
 		self.SubscribedPaths.add(path)
+		await super().subscribe(path, target)

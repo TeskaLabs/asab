@@ -302,7 +302,8 @@ class SimpleFileSystemLibraryProvider(LibraryProviderABC):
 			# When wathed directory is being removed, more than one inotify events are being produced.
 			# When IN_IGNORED event occurs, respective wd is removed from self.WDs,
 			# but some other events (like IN_DELETE_SELF) get to this point, without having its reference in self.WDs.
-			subscribed_path, _ = self.WDs.get(wd, (None, None))
+			watch = self.WDs.get(wd)
+			subscribed_path = watch[0] if watch else None
 			to_advertise.add(subscribed_path)
 		self.AggrEvents.clear()
 
