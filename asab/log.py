@@ -534,9 +534,19 @@ class AsyncIOHandler(logging.Handler):
 
 
 	def _error(self, message, struct_data):
+		"""Report a syslog failure without re-entering this handler.
+
+		`L` propagates to the root logger, which delivers the record back here.
+		`emit` skips it while `_reporting_error` is set so a broken socket cannot
+		recurse. Console and file handlers still receive that record. If neither
+		is installed, the guard would drop the diagnostic, so write it to stderr.
 		"""
-		Logging handler: the root logger routes `L` back to this handler; such records are skipped in `emit` to prevent recursion.
-		"""
+		if not self._another_handler_installed():
+			details = " ".join('{}="{}"'.format(key, value) for key, value in struct_data.items())
+			sys.stderr.write("ERROR asab.log [{}] {}\n".format(details, message))
+			sys.stderr.flush()
+			return
+
 		self.acquire()
 		try:
 			self._reporting_error = True
@@ -544,6 +554,18 @@ class AsyncIOHandler(logging.Handler):
 		finally:
 			self._reporting_error = False
 			self.release()
+
+
+	def _another_handler_installed(self):
+		logger = L
+		while logger is not None:
+			for handler in list(logger.handlers):
+				if handler is not self:
+					return True
+			if not logger.propagate:
+				return False
+			logger = logger.parent
+		return False
 
 
 	def _reset(self, reconnect=False):
