@@ -523,6 +523,9 @@ class AsyncIOHandler(logging.Handler):
 		self._socket = None
 		self._reporting_error = False
 		self._reconnect_handle = None
+		# Frame currently being written, and how many of its bytes are already on the socket.
+		self._unsent = None
+		self._unsent_offset = 0
 		self._reset()
 
 		self._queue = queue.Queue()
@@ -552,6 +555,9 @@ class AsyncIOHandler(logging.Handler):
 		`logging:syslog` `reconnect_interval` seconds until a connection is up.
 		"""
 		self._write_ready = False
+		# The dropped stream took any prefix already written, so resend the whole frame.
+		if self._unsent is not None:
+			self._unsent_offset = 0
 		if self._socket is not None:
 			self._loop.remove_writer(self._socket)
 			self._loop.remove_reader(self._socket)
@@ -638,36 +644,113 @@ class AsyncIOHandler(logging.Handler):
 			return
 		self._on_write()
 
+	def _write_from(self, payload, offset):
+		"""Send `payload` from `offset`. Returns `(offset, error)`.
+
+		`BlockingIOError` is backpressure: `error` is None and `offset` stays short.
+		A datagram is sent whole or not at all, so its offset does not advance on failure.
+		"""
+		if self._type != socket.SOCK_STREAM:
+			try:
+				sent = self._socket.send(payload)
+			except BlockingIOError:
+				return 0, None
+			except Exception as exc:
+				return 0, exc
+			if sent != len(payload):
+				return 0, OSError("short datagram send")
+			return sent, None
+
+		view = memoryview(payload)
+		try:
+			while offset < len(payload):
+				sent = self._socket.send(view[offset:])
+				if sent <= 0:
+					return offset, ConnectionError("syslog socket send returned no data")
+				offset += sent
+		except BlockingIOError:
+			return offset, None
+		except Exception as exc:
+			return offset, exc
+		return offset, None
+
+
+	def _pause_for_backpressure(self):
+		"""Keep the current frame pending and resume it once the socket is writable."""
+		self._write_ready = False
+		sock = self._socket
+		if sock is None:
+			return
+		self._loop.call_soon_threadsafe(self._arm_writer, sock)
+
+
+	def _arm_writer(self, sock):
+		if self._socket is sock:
+			self._loop.add_writer(sock, self._on_write)
+
+
+	def _log_send_error(self, err, payload, offset):
+		self._error(
+			"Error when writing to syslog",
+			struct_data={
+				"target": self._address,
+				"error": str(err),
+				"message": payload[offset:].decode("utf-8", "replace"),
+				"traceback": "".join(traceback.format_exception(err)),
+			},
+		)
+
+
+	def _flush_outbound(self):
+		"""Finish the in-progress frame, then queued frames. Stop when the socket would block."""
+		while True:
+			if self._unsent is None:
+				if self._queue.empty():
+					return
+				self._unsent = self._queue.get_nowait()
+				self._unsent_offset = 0
+
+			started = self._unsent_offset
+			offset, err = self._write_from(self._unsent, started)
+			if err is not None and offset == started:
+				failed = self._unsent
+				self._unsent = None
+				self._unsent_offset = 0
+				self._log_send_error(err, failed, started)
+				continue
+			if offset < len(self._unsent):
+				self._unsent_offset = offset
+				self._pause_for_backpressure()
+				if err is not None:
+					self._log_send_error(err, self._unsent, offset)
+				return
+			self._unsent = None
+			self._unsent_offset = 0
+
+
 	def _on_write(self):
 		"""Mark the connection ready, register the reader, and flush queued messages.
 
 		Steps:
-			1. Cancels any pending reconnect and sets `_write_ready = True`.
-			2. Removes the active writer callback.
-			3. Registers `_on_read` on the event loop to monitor the connection.
-			4. Drains `_queue` via `sendall`, logging any failed messages and
-				tracebacks (bypassing this handler) as a fallback.
+			1. Cancels any pending reconnect.
+			2. Removes the active writer callback and registers `_on_read`.
+			3. Resumes an in-progress frame from its send offset, then drains `_queue`.
+			4. On backpressure, keeps the unsent suffix and waits until the socket is writable
+				before any subsequent record is sent.
 		"""
 		self._cancel_reconnect()
-		self._write_ready = True
-		self._loop.remove_writer(self._socket)
-		self._loop.add_reader(self._socket, self._on_read)
+		sock = self._socket
+		if sock is None:
+			return
+		self._loop.remove_writer(sock)
+		self._loop.add_reader(sock, self._on_read)
 
-		while not self._queue.empty():
-			msg = self._queue.get_nowait()
-			try:
-				self._socket.sendall(msg)
-			except Exception as e:
-				# Contingency dump when the socket is not ready
-				self._error(
-					"Error when writing to syslog",
-					struct_data={
-						"target": self._address,
-						"error": str(e),
-						"message": msg.decode("utf-8"),
-						"traceback": traceback.format_exc(),
-					},
-				)
+		self.acquire()
+		try:
+			self._write_ready = True
+			self._flush_outbound()
+		finally:
+			self.release()
 
 	def _on_read(self):
 		try:
@@ -693,9 +776,11 @@ class AsyncIOHandler(logging.Handler):
 				for stream sockets (`SOCK_STREAM`) to safely handle multiline
 				messages (e.g., tracebacks) without newline delimiter splitting.
 				Datagram sockets (`SOCK_DGRAM`) remain unframed.
-			- Delivery: Sends immediately via `sendall` if `_write_ready` is True;
-				buffers the message via `_enqueue` if the socket is not ready or if
-				transmission fails.
+			- Delivery: Sends with `send` from a byte offset while `_write_ready` is True.
+				A short write keeps the unsent frame suffix and is resumed before any
+				later record. The message is buffered via `_enqueue` when the socket
+				is not ready, a frame is already in progress, or the send fails
+				before any byte of that frame is written.
 		"""
 		if self._reporting_error:
 			return
@@ -712,15 +797,23 @@ class AsyncIOHandler(logging.Handler):
 				self._error("Error, the message exeeds max_message_len, adjust via source or service configuration", struct_data={"target": self._address, "max_message_len": str(self.MaxMessageLen)})
 				raise Exception
 
-			if self._write_ready:
-				try:
-					self._socket.sendall(msg)
-				except Exception as e:
-					self._error("Error when writing to syslog", struct_data={"target": self._address, "error": str(e)})
+			self.acquire()
+			try:
+				if self._write_ready and self._unsent is None:
+					offset, err = self._write_from(msg, 0)
+					if err is not None and offset == 0:
+						self._error("Error when writing to syslog", struct_data={"target": self._address, "error": str(err)})
+						self._enqueue(msg)
+					elif offset < len(msg):
+						self._unsent = msg
+						self._unsent_offset = offset
+						self._pause_for_backpressure()
+						if err is not None:
+							self._error("Error when writing to syslog", struct_data={"target": self._address, "error": str(err)})
+				else:
 					self._enqueue(msg)
-
-			else:
-				self._enqueue(msg)
+			finally:
+				self.release()
 
 
 		except Exception as e:
