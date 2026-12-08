@@ -378,10 +378,11 @@ class FileSystemLibraryProvider(SimpleFileSystemLibraryProvider):
 	subscribe(path, target):
 		None / "global"        -> watch global path
 		"tenant"               -> watch path under every tenant in /.tenants
-		                          (tenants created later need another subscribe call)
 		("tenant", "<tenant>") -> watch one tenant
 		"personal"             -> watch current (tenant, credentials) scope
 		("personal", "<cred>") -> watch one personal credential under current tenant
+
+	Tenants created after subscribe(path, "tenant") need another subscribe call.
 	"""
 
 	# Precedence order for read/list overlays.
