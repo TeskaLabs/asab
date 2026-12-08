@@ -378,6 +378,7 @@ class FileSystemLibraryProvider(SimpleFileSystemLibraryProvider):
 	subscribe(path, target):
 		None / "global"        -> watch global path
 		"tenant"               -> watch path under every tenant in /.tenants
+		                          (tenants created later need another subscribe call)
 		("tenant", "<tenant>") -> watch one tenant
 		"personal"             -> watch current (tenant, credentials) scope
 		("personal", "<cred>") -> watch one personal credential under current tenant
@@ -394,7 +395,7 @@ class FileSystemLibraryProvider(SimpleFileSystemLibraryProvider):
 			enable_inotify=enable_inotify,
 		)
 
-		self.DisabledFilePath = os.path.join(self.BasePath, '.disabled.yaml')
+		self.DisabledFilePath = os.path.join(self._library_root(), '.disabled.yaml')
 
 		if set_ready:
 			self.App.TaskService.schedule(self._set_ready())
@@ -415,6 +416,28 @@ class FileSystemLibraryProvider(SimpleFileSystemLibraryProvider):
 			return None
 
 
+	def _library_root(self) -> str:
+		"""
+		Absolute library root.
+
+		SimpleFileSystemLibraryProvider stores `/` as an empty BasePath so that
+		string concatenation keeps paths absolute. Joins and normpath need `/`.
+		"""
+		return self.BasePath or "/"
+
+
+	def _path_segment(self, value: str) -> str:
+		"""Reject ids that os.path.join would treat as a new root or a parent directory."""
+		if (
+			not value
+			or value in (".", "..")
+			or os.sep in value
+			or (os.altsep is not None and os.altsep in value)
+		):
+			raise ValueError("Invalid library path segment: {!r}".format(value))
+		return value
+
+
 	def _target_base(
 		self,
 		target: typing.Optional[str],
@@ -426,18 +449,25 @@ class FileSystemLibraryProvider(SimpleFileSystemLibraryProvider):
 		Return the absolute filesystem root for a target, or None if that
 		target cannot be resolved with the given/current context.
 		"""
+		root = self._library_root()
+
 		if target in (None, "global"):
-			return self.BasePath
+			return root
 
 		if target == "tenant":
 			if not tenant_id:
 				return None
-			return os.path.join(self.BasePath, ".tenants", tenant_id)
+			return os.path.join(root, ".tenants", self._path_segment(tenant_id))
 
 		if target == "personal":
 			if not tenant_id or not cred_id:
 				return None
-			return os.path.join(self.BasePath, ".personal", tenant_id, cred_id)
+			return os.path.join(
+				root,
+				".personal",
+				self._path_segment(tenant_id),
+				self._path_segment(cred_id),
+			)
 
 		raise ValueError("Unexpected target: {!r}".format(target))
 
@@ -478,6 +508,13 @@ class FileSystemLibraryProvider(SimpleFileSystemLibraryProvider):
 		else:
 			full = os.path.normpath(os.path.join(base_norm, path.lstrip('/')))
 
+		# A root of `/` plus os.sep is `//`, which no real path starts with.
+		# Every absolute path is inside `/`.
+		if base_norm == os.sep:
+			if not os.path.isabs(full):
+				raise ValueError("Path traversal detected")
+			return full
+
 		if full != base_norm and not full.startswith(base_norm + os.sep):
 			raise ValueError("Path traversal detected")
 
@@ -498,7 +535,11 @@ class FileSystemLibraryProvider(SimpleFileSystemLibraryProvider):
 			if fs_path is None:
 				continue
 			if os.path.isfile(fs_path):
-				return io.FileIO(fs_path, 'rb')
+				try:
+					return io.FileIO(fs_path, 'rb')
+				except (FileNotFoundError, IsADirectoryError):
+					# Removed or replaced by a directory after the isfile() check.
+					continue
 
 		return None
 
@@ -582,7 +623,7 @@ class FileSystemLibraryProvider(SimpleFileSystemLibraryProvider):
 			return
 
 		if target == "tenant":
-			tenants_root = os.path.join(self.BasePath, ".tenants")
+			tenants_root = os.path.join(self._library_root(), ".tenants")
 			if not os.path.isdir(tenants_root):
 				return
 			for name in sorted(os.listdir(tenants_root)):
@@ -645,7 +686,7 @@ class FileSystemLibraryProvider(SimpleFileSystemLibraryProvider):
 
 	def _subscribe_recursive(self, subscribed_path, path_to_be_listed, fs_root=None):
 		if fs_root is None:
-			fs_root = self.BasePath
+			fs_root = self._library_root()
 
 		if path_to_be_listed == '/':
 			node_path = os.path.normpath(fs_root)
