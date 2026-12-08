@@ -5,10 +5,13 @@
 ### Breaking Changes
 
 - Dropped Python 3.9 support; minimum version is 3.10, CI adds 3.14 and 3.15 (#827)
+- `asab.library.ZooKeeperLibraryProvider`: Renamed public attributes `Zookeeper` → `ZooKeeper` and `ZookeeperContainer` → `ZooKeeperContainer` (#829)
 
 ### Features
 - `asab.web.cors`: Removed redundant CORS headers and made CORS max age configurable (#816)
 - `asab.web.cors`: Rewrote web CORS with origin allowlist, credentials, and `WebContainer.enable_cors()` (#812)
+
+- `asab.library.ZooKeeperLibraryProvider`: Subscription and `/.disabled.yaml` change detection use ZooKeeper `PERSISTENT_RECURSIVE` watches. Removed `/.version.yaml` and directory hashing (#829)
 
 ### Fixes
 
