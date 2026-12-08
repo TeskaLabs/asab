@@ -308,6 +308,57 @@ If a `path` from the `[zookeeper]` section is missing, an application class name
 
 The ASAB Library supports multi-tenancy, allowing you to manage and separate content specific to different tenants within layers in library. To handle tenant-specific contexts, use `Tenant.set()` to set the context and `Tenant.reset()` to reset it after processing.
 
+### Tenant-specific files in the library content
+
+The library content can hold global files together with files for any number of tenants and users. Put those files at the library root. The target root is `/.tenants/<tenant-id>/` or `/.personal/<tenant-id>/<credentials-id>/`. The path after that root is the library path the application reads.
+
+| Target | Path under the library root | Used when |
+| --- | --- | --- |
+| Global | `/Dashboards/overview.yaml` | This file is the fallback for every tenant |
+| Tenant | `/.tenants/<tenant-id>/Dashboards/overview.yaml` | The `Tenant` context is that tenant |
+| Personal | `/.personal/<tenant-id>/<credentials-id>/Dashboards/overview.yaml` | The tenant context and the credentials context are both set |
+
+`read()` returns the first existing file in this order: personal, then tenant, then global. A missing tenant or credentials context skips that target. `list()` returns personal entries, then tenant entries, then global entries. The same name can appear once for each target that contains it. A directory that exists only under `/.tenants/` or `/.personal/` is still listed. Names that start with `.` stay hidden, so `.tenants` and `.personal` do not appear as library items.
+
+!!! example "Files at the library root"
+
+	```text
+	Dashboards/
+	  overview.yaml
+	.tenants/
+	  acme/
+	    Dashboards/
+	      overview.yaml
+	  globex/
+	    Parsers/
+	      custom.yaml
+	.personal/
+	  acme/
+	    user-42/
+	      Dashboards/
+	        overview.yaml
+	```
+
+	`Dashboards/overview.yaml` is the global file. `read("/Dashboards/overview.yaml")` returns `.tenants/acme/Dashboards/overview.yaml` for tenant `acme`, and `.personal/acme/user-42/Dashboards/overview.yaml` for credentials `user-42` in that tenant. `.tenants/globex/Parsers/custom.yaml` is an additional file for tenant `globex`. When a global file and a tenant or personal file both exist, `list()` returns each of them.
+
+With the tenant context set to `acme`, `read("/Dashboards/overview.yaml")` returns the file from `.tenants/acme/Dashboards/overview.yaml`. With no tenant context, the same call returns `Dashboards/overview.yaml`. For tenant `globex`, `list("/Parsers/")` includes `custom.yaml`.
+
+```python
+import asab.contextvars
+
+tenant_context = asab.contextvars.Tenant.set("acme")
+try:
+    itemio = await self.LibraryService.read("/Dashboards/overview.yaml")
+finally:
+    asab.contextvars.Tenant.reset(tenant_context)
+```
+
+`/.disabled.yaml` hides an existing item for selected tenants. A file under `/.tenants/` supplies content for one tenant.
+
+!!! warning
+
+	The filesystem, libsreg, and ZooKeeper providers read `/.tenants/` and `/.personal/`. For now, the git provider reads only the global files in the clone.
+
 ### Implementing Tenant-Specific Logic in Your Application
 
 To handle tenant-specific logic, make sure the `AuthService` is present in `app.py`:
@@ -389,6 +440,8 @@ providers: azure+https://ACCOUNT-NAME.blob.core.windows.net/BLOB-CONTAINER?sv=20
 	```shell
 	pip install pygit2
 	```
+
+For now, the git provider reads only the global files in the clone. It does not apply `/.tenants/` or `/.personal/`.
 
 Please follow this format in the configuration:
 
@@ -492,6 +545,7 @@ repodir=path/to/repository/cache
 
 The `libsreg` provider downloads the content from the _distribution URL_.
 The distribution URL points to HTTP(S) server where _content archives_ are published.
+The extracted archive is the library root. Add tenant and personal files as described in [Tenant-specific files in the library content](#tenant-specific-files-in-the-library-content).
 
 !!! example "Configuration examples:"
 
