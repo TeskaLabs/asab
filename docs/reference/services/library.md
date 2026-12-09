@@ -318,7 +318,7 @@ The library content can hold global files together with files for any number of 
 | Tenant | `/.tenants/<tenant-id>/Dashboards/overview.yaml` | The `Tenant` context is that tenant |
 | Personal | `/.personal/<tenant-id>/<credentials-id>/Dashboards/overview.yaml` | The tenant context and the credentials context are both set |
 
-`read()` returns the first existing file in this order: personal, then tenant, then global. A missing tenant or credentials context skips that target. `list()` returns personal entries, then tenant entries, then global entries. The same name can appear once for each target that contains it. A directory that exists only under `/.tenants/` or `/.personal/` is still listed. Names that start with `.` stay hidden, so `.tenants` and `.personal` do not appear as library items.
+`LibraryService.read()` checks providers in configured layer order; within each overlay-aware provider, it tries personal, then tenant, then global. A missing tenant or credentials context skips the corresponding target. `LibraryService.list()` merges entries with the same library path into one `LibraryItem`, combining their `layers` metadata. A directory that exists only under `/.tenants/` or `/.personal/` is still listed. Names that start with `.` stay hidden, so `.tenants` and `.personal` do not appear as library items.
 
 !!! example "Files at the library root"
 
