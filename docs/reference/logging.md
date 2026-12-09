@@ -254,8 +254,8 @@ A `tcp://` address sends each record over a TCP connection. The host defaults to
 enabled=true
 format=5
 address=tcp://syslog.server.lan:1514/
-frame_size=8192
-reconnect_interval=5
+max_frame_size=8192
+reconnect_interval=5s
 ```
 
 `format` selects the syslog message itself (`3`, `5`, `5micro`, or `m`). TCP framing is separate from that choice.
@@ -288,9 +288,9 @@ Datagram transports (`udp://`, `unix-sendto://`, and a path such as `/dev/log`) 
 
 The BSD and macOS formatters (`format=3` and `format=m`) append a trailing NUL. That NUL is removed before the length is counted, including when exception text is appended after it, so it is not part of `SYSLOG-MSG`.
 
-`frame_size` is the maximum size of one frame, including `MSG-LEN`, the space, and `SYSLOG-MSG`. A longer record is discarded. The default is 8192 bytes.
+`max_frame_size` is the maximum size of one frame, including `MSG-LEN`, the space, and `SYSLOG-MSG`. A longer record is discarded. The default is 8192 bytes.
 
-`reconnect_interval` is the number of seconds to wait before opening the TCP connection again after a failed attempt or a closed connection. Attempts continue until a connection succeeds. The default is 5.
+`reconnect_interval` is how long to wait before opening the connection again after a failed attempt or a closed connection. It uses the same duration syntax as other time options, for example `5s`. Attempts continue until a connection succeeds. The default is `5s`.
 
 ## Logging of obsolete features
 

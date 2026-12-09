@@ -518,8 +518,8 @@ class AsyncIOHandler(logging.Handler):
 		self._address = address
 		self._loop = loop
 
-		self.MaxMessageLen = Config["logging:syslog"].getint("frame_size", 8192)
-		self._reconnect_interval = Config["logging:syslog"].getfloat("reconnect_interval", 5)
+		self._max_frame_size = Config["logging:syslog"].getint("max_frame_size", 8192)
+		self._reconnect_interval = Config["logging:syslog"].getseconds("reconnect_interval", 5)
 
 		self._socket = None
 		self._reporting_error = False
@@ -604,6 +604,8 @@ class AsyncIOHandler(logging.Handler):
 	def _schedule_reconnect(self):
 		if self._reconnect_handle is not None:
 			return
+		# TODO: call_later is not thread-safe and fails if the loop is already closed.
+		# Scheduling a reconnect while the application is starting or stopping still needs a safe path.
 		self._reconnect_handle = self._loop.call_later(
 			self._reconnect_interval, self._connect, self._loop
 		)
@@ -771,6 +773,8 @@ class AsyncIOHandler(logging.Handler):
 				self._reset(reconnect=True)
 				return
 			if err is not None and offset == started:
+				# TODO: During application init or restart the socket can reject sends.
+				# This drops the frame and logs one error per record; keep the queue instead of flooding diagnostics.
 				failed = self._unsent
 				self._unsent = None
 				self._unsent_offset = 0
@@ -853,8 +857,8 @@ class AsyncIOHandler(logging.Handler):
 					msg = msg[:nul] + msg[nul + 1:]
 				msg = ("{} ".format(len(msg))).encode('ascii') + msg
 
-			if len(msg) > self.MaxMessageLen:
-				self._error("Error, the message exeeds max_message_len, adjust via source or service configuration", struct_data={"target": self._address, "max_message_len": str(self.MaxMessageLen)})
+			if len(msg) > self._max_frame_size:
+				self._error("Error, the message exceeds max_frame_size, adjust via source or service configuration", struct_data={"target": self._address, "max_frame_size": str(self._max_frame_size)})
 				raise Exception
 
 			self.acquire()
