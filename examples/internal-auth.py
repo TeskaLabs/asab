@@ -86,7 +86,7 @@ class MyApplication(asab.Application):
 			print("Sending message: {}".format(message))
 
 		try:
-			async with self.DiscoveryService.session(base_url=self.Target, auth="internal", tenant=tenant) as session:
+			async with self.DiscoveryService.session(base_url=self.Target, auth="internal") as session:
 				async with session.put("/receive", data=message) as resp:
 					text = await resp.text()
 					if resp.status != 200:
@@ -111,7 +111,7 @@ class MyApplication(asab.Application):
 		Receive a plaintext message and respond
 		"""
 		authz = asab.contextvars.Authz.get(None)
-		sender_app = authz.AuthorizedParty
+		sender_app = authz.get_claim("azp")
 		tenant = asab.contextvars.Tenant.get(None)
 		text = await request.text()
 		if tenant:
