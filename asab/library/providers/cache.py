@@ -14,14 +14,11 @@ class CacheLibraryProvider(SimpleFileSystemLibraryProvider):
 		self.ContentDir = repodir
 		super().__init__(library, repodir, layer, source=source, set_ready=False)
 
-		self.ProviderKind = path.split("+", 1)[0] if "+" in path else "unknown"
-
 		L.info(
 			"Using cache library provider instead of downloading library content. For standalone or local development, remove cache_dir from configuration so the library downloads directly.",
 			struct_data={
 				"content_dir": self.ContentDir,
 				"layer": self.Layer,
-				"provider_kind": self.ProviderKind,
 			},
 		)
 
@@ -32,7 +29,6 @@ class CacheLibraryProvider(SimpleFileSystemLibraryProvider):
 		struct_data = {
 			"content_dir": self.ContentDir,
 			"layer": self.Layer,
-			"provider_kind": self.ProviderKind,
 		}
 
 		cnt = 0
