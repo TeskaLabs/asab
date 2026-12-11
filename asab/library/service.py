@@ -339,7 +339,9 @@ class LibraryService(Service):
 				itemio.close()
 
 
-	async def list(self, path: str = "/", recursive: bool = False, timeout: int = None) -> typing.List[LibraryItem]:
+	async def list(
+		self, path: str = "/", recursive: typing.Union[bool, int] = False, timeout: int = None,
+	) -> typing.List[LibraryItem]:
 		"""
 		List the directory of the library specified by the path that are enabled for the
 		specified target (global, tenant, or personal).
@@ -360,12 +362,25 @@ class LibraryService(Service):
 
 		Args:
 			path (str): Path to the directory.
-			recursive (bool): If `True`, return a list of items located at `path` and its subdirectories.
+			recursive (bool | int): If ``False``, list direct children only. If ``True``, walk the full
+				subtree. If a positive integer, list at most that many levels below ``path``.
 			timeout (int): The timeout how long to wait for the library to be ready in seconds. If not provided, the default timeout is used.
 
 		Returns:
 			List of items that are enabled for the tenant.
+
+		Raises:
+			ValueError: If ``recursive`` is an int that is not a positive integer, or is neither bool nor int.
 		"""
+		if isinstance(recursive, bool):
+			depth_limit = 9999 if recursive else 1
+		elif isinstance(recursive, int):
+			if recursive < 1:
+				raise ValueError("recursive must be a positive integer when given as int")
+			depth_limit = recursive
+		else:
+			raise ValueError("recursive must be bool or int")
+
 		await self.wait_for_library_ready(timeout)
 
 		_validate_path_directory(path)
@@ -373,22 +388,16 @@ class LibraryService(Service):
 		# List requested level using all available providers
 		items = await self._list(path, providers=self.Libraries)
 
-		if recursive:
-			# If recursive scan is requested, then iterate thru list of items
-			# find 'dir' types there and list them.
-			# Output of this list is attached to the list for recursive scan
-			# and also to the final output
-			recitems = list(items[:])
-
-			while len(recitems) > 0:
-
-				item = recitems.pop(0)
-				if item.type != 'dir':
-					continue
-
-				child_items = await self._list(item.name, providers=item.providers)
-				items.extend(child_items)
-				recitems.extend(child_items)
+		level = 1
+		current_level = items
+		while current_level and level < depth_limit:
+			next_level = []
+			for item in current_level:
+				if item.type == 'dir':
+					next_level.extend(await self._list(item.name, providers=item.providers))
+			items.extend(next_level)
+			current_level = next_level
+			level += 1
 
 		return items
 
