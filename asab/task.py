@@ -50,7 +50,7 @@ class TaskService(asab.Service):
 			except asyncio.CancelledError:
 				pass
 			except Exception:
-				L.exception("Background task failed during TaskService shutdown.")
+				L.exception("TaskService main loop failed during application shutdown.")
 
 		for task in list(self.PendingTasks):
 			task.cancel()
@@ -60,7 +60,8 @@ class TaskService(asab.Service):
 			except asyncio.CancelledError:
 				self.PendingTasks.remove(task)
 			except Exception:
-				L.exception("TaskService main loop failed during application shutdown.")
+				self.PendingTasks.remove(task)
+				L.exception("Background task failed during TaskService shutdown.")
 
 
 		total_tasks = len(self.PendingTasks) + self.NewTasks.qsize()
