@@ -1,5 +1,5 @@
 """
-Unit tests for optional ``depth`` on ``LibraryService.list``.
+Unit tests for ``recursive`` on ``LibraryService.list`` (bool or bounded int).
 
 Fixture layout under ``/base/`` (two providers, merged names):
 
@@ -7,7 +7,7 @@ Fixture layout under ``/base/`` (two providers, merged names):
 - ``B/other.yaml`` (layer 1)
 
 Pass: bounded listing returns expected names and provider ``list`` call counts.
-Fail: extra provider calls past ``depth``, wrong merge, or invalid ``depth`` accepted.
+Fail: extra provider calls past limit, wrong merge, or invalid ``recursive`` accepted.
 """
 
 import tempfile
@@ -21,7 +21,7 @@ from .library_schema_test_utils import make_filesystem_provider
 
 class TestLibraryListDepth(unittest.IsolatedAsyncioTestCase):
 	"""
-	``LibraryService.list`` depth vs default one level vs full recursion.
+	``LibraryService.list`` one level, numeric depth, and full recursion.
 	"""
 
 	def setUp(self) -> None:
@@ -42,25 +42,25 @@ class TestLibraryListDepth(unittest.IsolatedAsyncioTestCase):
 			provider.list = AsyncMock(wraps=provider.list)
 			self.service.Libraries.append(provider)
 
-	async def test_depth_one_and_default_only_open_requested_directory(self) -> None:
+	async def test_false_and_recursive_one_only_open_requested_directory(self) -> None:
 		"""
-		Default (no recursive) and explicit ``depth=1`` list only ``/base/`` once per provider.
+		``recursive=False`` and ``recursive=1`` list only ``/base/`` once per provider.
 		"""
 		first, second = self.service.Libraries
-		for options in ({}, {"recursive": True, "depth": 1}):
-			with self.subTest(options=options):
-				items = await self.service.list("/base/", **options)
+		for recursive in (False, 1):
+			with self.subTest(recursive=recursive):
+				items = await self.service.list("/base/", recursive=recursive)
 				self.assertEqual([item.name for item in items], ["/base/A/", "/base/B/"])
 				self.assertEqual(items[0].providers, [first, second])
 				for provider in self.service.Libraries:
 					provider.list.assert_awaited_once_with("/base/")
 					provider.list.reset_mock()
 
-	async def test_depth_two_stops_before_listing_boundary_directories(self) -> None:
+	async def test_recursive_two_stops_before_listing_boundary_directories(self) -> None:
 		"""
-		``depth=2`` includes level-2 items but does not call providers inside ``/base/A/nested/``.
+		``recursive=2`` includes level-2 items but does not call providers inside ``/base/A/nested/``.
 		"""
-		items = await self.service.list("/base/", depth=2)
+		items = await self.service.list("/base/", recursive=2)
 		self.assertEqual([item.name for item in items], [
 			"/base/A/", "/base/B/", "/base/A/nested/", "/base/A/extra.yaml", "/base/B/other.yaml",
 		])
@@ -68,24 +68,28 @@ class TestLibraryListDepth(unittest.IsolatedAsyncioTestCase):
 		self.assertEqual(first.list.await_args_list, [call("/base/"), call("/base/A/")])
 		self.assertEqual(second.list.await_args_list, [call("/base/"), call("/base/A/"), call("/base/B/")])
 
-	async def test_unlimited_recursion_and_depth_beyond_tree(self) -> None:
+	async def test_recursive_true_and_large_int_walk_full_tree(self) -> None:
 		"""
-		``recursive=True`` without ``depth`` walks the full tree; large ``depth`` matches that set.
+		``recursive=True`` and a large positive int walk the full tree on this fixture.
 		"""
 		items = await self.service.list("/base/", True, 5)
 		self.service.wait_for_library_ready.assert_awaited_once_with(5)
-		self.assertEqual([item.name for item in items], [
+		expected = [
 			"/base/A/", "/base/B/", "/base/A/nested/", "/base/A/extra.yaml", "/base/B/other.yaml",
 			"/base/A/nested/leaf.yaml",
-		])
-		self.assertEqual(await self.service.list("/base/", depth=10), items)
+		]
+		self.assertEqual([item.name for item in items], expected)
+		self.assertEqual(
+			[item.name for item in await self.service.list("/base/", recursive=10)],
+			expected,
+		)
 
-	async def test_invalid_depth(self) -> None:
+	async def test_invalid_recursive_int(self) -> None:
 		"""
-		Non-positive or non-integer ``depth`` raises ``ValueError`` and never hits providers.
+		Non-positive ``recursive`` int raises ``ValueError`` and never hits providers.
 		"""
-		for depth in (0, -1, 1.5, True, "2"):
-			with self.subTest(depth=depth), self.assertRaises(ValueError):
-				await self.service.list("/base/", depth=depth)
+		for recursive in (0, -1):
+			with self.subTest(recursive=recursive), self.assertRaises(ValueError):
+				await self.service.list("/base/", recursive=recursive)
 		for provider in self.service.Libraries:
 			provider.list.assert_not_awaited()

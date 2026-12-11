@@ -119,3 +119,5 @@ doc/env
 # macOS supplementary file
 .DS_Store
 .cursor/
+
+private

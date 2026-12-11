@@ -15,7 +15,7 @@
 - `asab.logging.JSONFormatter`: Serialize log records with ISO8601 timestamps (#802)
 - `asab.library`: Reintroduced stable provider source IDs for cache paths and related metadata (#807)
 - `asab.library.GitProvider`: When `repodir` is set, isolate each provider clone under `repodir/<source_id>` (#807)
-- `asab.library.LibraryService`: Optional `depth` on `list()` for bounded directory traversal by level (#835)
+- `asab.library.LibraryService`: `list(..., recursive=...)` accepts a positive `int` for bounded traversal; `False` / `True` list one level or the full subtree (#835)
 
 ### Fixes
 
