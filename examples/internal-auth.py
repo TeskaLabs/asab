@@ -76,14 +76,11 @@ class MyApplication(asab.Application):
 		self.Target = os.environ.get("TARGET")
 
 
-	async def _internal_send(self, message, tenant):
+	async def _internal_send(self, message):
 		"""
-		Use discovery session to send message to requested tenant in the TARGET app.
+		Use discovery session to send message to the TARGET app.
 		"""
-		if tenant:
-			print("Sending message to tenant {!r}: {}".format(tenant, message))
-		else:
-			print("Sending message: {}".format(message))
+		print("Sending message: {}".format(message))
 
 		try:
 			async with self.DiscoveryService.session(base_url=self.Target, auth="internal") as session:
@@ -100,9 +97,9 @@ class MyApplication(asab.Application):
 
 	async def _on_tick(self, message_type):
 		"""
-		Send message to a specified tenant in the TARGET app and print the response
+		Send message to the TARGET app and print the response
 		"""
-		response = await self._internal_send(message="Hey there:)", tenant="potato-corp")
+		response = await self._internal_send(message="Hey there:)")
 		print("Server replied with: {!r}".format(response))
 
 
@@ -112,16 +109,10 @@ class MyApplication(asab.Application):
 		"""
 		authz = asab.contextvars.Authz.get(None)
 		sender_app = authz.get_claim("azp")
-		tenant = asab.contextvars.Tenant.get(None)
 		text = await request.text()
-		if tenant:
-			print("Received message from {!r} in tenant {!r}: {!r}".format(sender_app, tenant, text))
-			response = "Welcome to {}, {} appreciates your {!r}!".format(
-				tenant, self.Name, text)
-		else:
-			print("Received message from {!r}: {!r}".format(sender_app, text))
-			response = "Welcome, {} appreciates your {!r}!".format(
-				self.Name, text)
+		print("Received message from {!r}: {!r}".format(sender_app, text))
+		response = "Welcome, {} appreciates your {!r}!".format(
+			self.Name, text)
 
 		print("Sending response: {!r}".format(response))
 		return aiohttp.web.Response(text=response)
