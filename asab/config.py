@@ -83,6 +83,10 @@ class ConfigParser(configparser.ConfigParser):
 			# TODO: "facility": 'local1',
 			"address": _syslog_sockets.get(platform.system(), "/dev/log"),
 			"format": _syslog_format.get(platform.system(), "3"),
+			# Maximum RFC 6587 frame size, including the length prefix and the space.
+			"max_frame_size": 8192,
+			# Delay before the next attempt after a failed or dropped syslog connection.
+			"reconnect_interval": "5s",
 		},
 
 		"logging:file": {

@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import errno
 import logging
 import logging.handlers
 import json
@@ -24,8 +25,6 @@ Info log level that is visible in non-verbose mode. It should not be used for wa
 """
 
 logging.addLevelName(LOG_NOTICE, "NOTICE")
-
-L = logging.getLogger(__name__)
 
 _NAME_TO_LEVEL = {
 	"NOTSET": logging.NOTSET,
@@ -174,7 +173,7 @@ class Logging(object):
 			try:
 				self.RootLogger.setLevel(_NAME_TO_LEVEL.get(level_name, level_name))
 			except ValueError:
-				L.error("Cannot detect logging level '{}'".format(level_name))
+				L.error("Cannot detect logging level", struct_data={"level": level_name})
 
 		# Fine-grained log level configurations
 		levels = Config["logging"].get('levels')
@@ -186,13 +185,13 @@ class Logging(object):
 			try:
 				logger_name, level_name = level_line.split(None, 1)
 			except ValueError:
-				L.error("Cannot read line '{}' in '[logging] levels' section, expected format: 'logger_name level_name'.".format(level_line))
+				L.error("Cannot read line in '[logging] levels' section, expected format: 'logger_name level_name'", struct_data={"line": level_line})
 				continue
 			level = _NAME_TO_LEVEL.get(level_name.upper(), level_name.upper())
 			try:
 				logging.getLogger(logger_name).setLevel(level)
 			except ValueError:
-				L.error("Cannot detect logging level '{}' for {} logger".format(level_name, logger_name))
+				L.error("Cannot detect logging level for logger", struct_data={"level": level_name, "logger": logger_name})
 
 	def rotate(self):
 		if self.FileHandler is not None:
@@ -245,6 +244,9 @@ It means that you can use expressions such as ``logger.info("Hello world!", stru
 
 
 logging.setLoggerClass(_StructuredDataLogger)
+
+# Must be created after `setLoggerClass`, otherwise it does not accept `struct_data`
+L = logging.getLogger(__name__)
 
 
 class StructuredDataFormatter(logging.Formatter):
@@ -314,9 +316,10 @@ class StructuredDataFormatter(logging.Formatter):
 				t = ct.strftime("%Y-%m-%d %H:%M:%S")
 				s = "%s.%03d" % (t, record.msecs)
 			return s
-		except BaseException as e:
-			print("ERROR when logging: {}".format(e), file=sys.stderr)
-			return str(ct)
+		except Exception as e:
+			# Logging from inside a formatter would recurse into this formatter
+			print("Error when formatting log time: {}".format(e), file=sys.stderr)
+			return str(record.created)
 
 
 	def render_struct_data(self, struct_data):
@@ -515,7 +518,15 @@ class AsyncIOHandler(logging.Handler):
 		self._address = address
 		self._loop = loop
 
+		self._max_frame_size = Config["logging:syslog"].getint("max_frame_size", 8192)
+		self._reconnect_interval = Config["logging:syslog"].getseconds("reconnect_interval", 5)
+
 		self._socket = None
+		self._reporting_error = False
+		self._reconnect_handle = None
+		# Frame currently being written, and how many of its bytes are already on the socket.
+		self._unsent = None
+		self._unsent_offset = 0
 		self._reset()
 
 		self._queue = queue.Queue()
@@ -523,76 +534,354 @@ class AsyncIOHandler(logging.Handler):
 		self._loop.call_soon(self._connect, self._loop)
 
 
-	def _reset(self):
-		self._write_ready = False
-		if self._socket is not None:
-			self._loop.remove_writer(self._socket)
-			self._loop.remove_reader(self._socket)
-			self._socket.close()
-			self._socket = None
+	def _error(self, message, struct_data):
+		"""
+		Report a syslog failure without re-entering this handler.
+
+		`L` propagates to the root logger, which delivers the record back here.
+		`emit` skips it while `_reporting_error` is set so a broken socket cannot
+		recurse. Console and file handlers still receive that record. If neither
+		is installed, the guard would drop the diagnostic, so write it to stderr.
+		"""
+		if not self._another_handler_installed():
+			details = " ".join('{}="{}"'.format(key, value) for key, value in struct_data.items())
+			sys.stderr.write("ERROR asab.log [{}] {}\n".format(details, message))
+			sys.stderr.flush()
+			return
+
+		self.acquire()
+		try:
+			self._reporting_error = True
+			L.error(message, struct_data=struct_data)
+		finally:
+			self._reporting_error = False
+			self.release()
+
+
+	def _another_handler_installed(self):
+		logger = L
+		while logger is not None:
+			for handler in list(logger.handlers):
+				if handler is not self:
+					return True
+			if not logger.propagate:
+				return False
+			logger = logger.parent
+		return False
+
+
+	def _reset(self, reconnect=False):
+		"""Close the socket and optionally schedule a reconnect.
+
+		Cleanup from initialization and from the start of `_connect` passes
+		`reconnect=False`. Recovery from a failed handshake or a peer close
+		passes `reconnect=True`, which retries through `_connect` after
+		`logging:syslog` `reconnect_interval` seconds until a connection is up.
+
+		The handler lock is held across the frame rewind and the socket close.
+		`emit` updates the pending frame and its offset under the same lock, so
+		a reset cannot observe a partial write before that offset is stored.
+		A stored frame is rewound to offset 0 before reconnect, and the new
+		socket sends it from the beginning.
+		"""
+		self.acquire()
+		try:
+			self._write_ready = False
+			# The dropped stream took any prefix already written, so resend the whole frame.
+			if self._unsent is not None:
+				self._unsent_offset = 0
+			if self._socket is not None:
+				self._loop.remove_writer(self._socket)
+				self._loop.remove_reader(self._socket)
+				self._socket.close()
+				self._socket = None
+			if reconnect:
+				self._schedule_reconnect()
+		finally:
+			self.release()
+
+
+	def _schedule_reconnect(self):
+		if self._reconnect_handle is not None:
+			return
+		# TODO: call_later is not thread-safe and fails if the loop is already closed.
+		# Scheduling a reconnect while the application is starting or stopping still needs a safe path.
+		self._reconnect_handle = self._loop.call_later(
+			self._reconnect_interval, self._connect, self._loop
+		)
+
+
+	def _cancel_reconnect(self):
+		if self._reconnect_handle is not None:
+			self._reconnect_handle.cancel()
+			self._reconnect_handle = None
 
 
 	def _connect(self, loop):
+		"""Initiate a non-blocking socket connection to the syslog address.
+
+		Behavior:
+			- Immediate connection: Registers `_on_write` and `_on_read` callbacks.
+			- Async handshake (`BlockingIOError` with `EINPROGRESS`): Registers only
+				`_on_connect_complete` as a writer.
+			- Unix-stream `EAGAIN`: `connect()` did not start a handshake because the
+				listen backlog is full. The socket stays unconnected, is reported
+				writable, and `SO_ERROR` stays 0, so the completion callback would
+				treat the failure as success. `connect()` on that same socket does
+				not recover. Logs the error, closes the socket, and schedules another
+				attempt.
+			- Failure: Logs the error (bypassing this handler), closes the socket,
+				and schedules another attempt.
+
+		Note:
+			Reader registration is deferred during async handshakes because a failed
+			connection (e.g., `ECONNREFUSED`) marks the socket both readable and
+			writable; firing `_on_read` early would close the socket and leave a
+			dangling writer callback on the event loop.
+		"""
+		# Drop a pending retry. This attempt owns the connection from here;
+		# a later failure schedules the next one.
+		self._cancel_reconnect()
 		self._reset()
 
 		try:
 			self._socket = socket.socket(self._family, self._type)
 			self._socket.setblocking(0)
 			self._socket.connect(self._address)
+		except BlockingIOError as exc:
+			if (
+				exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
+				and self._family == socket.AF_UNIX
+				and self._type == socket.SOCK_STREAM
+			):
+				self._error("Error when opening syslog connection", struct_data={"target": self._address, "error": str(exc)})
+				self._reset(reconnect=True)
+				return
+			self._loop.add_writer(self._socket, self._on_connect_complete)
+			return
 		except Exception as e:
-			print("Error when opening syslog connection to '{}'".format(self._address), e, file=sys.stderr)
+			self._error("Error when opening syslog connection", struct_data={"target": self._address, "error": str(e)})
+			self._reset(reconnect=True)
 			return
 
 		self._loop.add_writer(self._socket, self._on_write)
 		self._loop.add_reader(self._socket, self._on_read)
 
-	def _on_write(self):
-		self._write_ready = True
-		self._loop.remove_writer(self._socket)
+	def _on_connect_complete(self):
+		"""Verify asynchronous connection completion and transition to writing.
 
-		while not self._queue.empty():
-			msg = self._queue.get_nowait()
+		Triggered when the connecting socket becomes writable.
+
+		Steps:
+			1. Deregisters itself from the event loop's writer callbacks.
+			2. Queries `SO_ERROR` via `getsockopt`, since writability alone
+				indicates completion rather than success.
+			3. Calls `_on_write` if `SO_ERROR == 0`, or logs the error
+				(bypassing this handler) and reconnects via `_reset`.
+		"""
+		if self._socket is None:
+			return
+		self._loop.remove_writer(self._socket)
+		try:
+			err = self._socket.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+		except OSError as e:
+			self._error("Error when opening syslog connection", struct_data={"target": self._address, "error": str(e)})
+			self._reset(reconnect=True)
+			return
+		if err != 0:
+			self._error("Error when opening syslog connection", struct_data={"target": self._address, "error": os.strerror(err)})
+			self._reset(reconnect=True)
+			return
+		self._on_write()
+
+	def _write_from(self, payload, offset):
+		"""Send `payload` from `offset`. Returns `(offset, error)`.
+
+		`BlockingIOError` is backpressure: `error` is None and `offset` stays short.
+		A datagram is sent whole or not at all, so its offset does not advance on failure.
+		"""
+		if self._type != socket.SOCK_STREAM:
 			try:
-				self._socket.sendall(msg)
-			except Exception as e:
-				# Contingency dump when the socket is not ready
-				print(msg.decode("utf-8"), file=sys.stderr)
-				print(
-					"Error when writing to syslog '{}': {}".format(self._address, e),
-					traceback.format_exc(),
-					sep="\n",
-					file=sys.stderr
-				)
+				sent = self._socket.send(payload)
+			except BlockingIOError:
+				return 0, None
+			except Exception as exc:
+				return 0, exc
+			if sent != len(payload):
+				return 0, OSError("short datagram send")
+			return sent, None
+
+		view = memoryview(payload)
+		try:
+			while offset < len(payload):
+				sent = self._socket.send(view[offset:])
+				if sent <= 0:
+					return offset, ConnectionError("syslog socket send returned no data")
+				offset += sent
+		except BlockingIOError:
+			return offset, None
+		except Exception as exc:
+			return offset, exc
+		return offset, None
+
+
+	def _pause_for_backpressure(self):
+		"""Keep the current frame pending and resume it once the socket is writable."""
+		self._write_ready = False
+		sock = self._socket
+		if sock is None:
+			return
+		self._loop.call_soon_threadsafe(self._arm_writer, sock)
+
+
+	def _arm_writer(self, sock):
+		if self._socket is sock:
+			self._loop.add_writer(sock, self._on_write)
+
+
+	def _log_send_error(self, err, payload, offset):
+		self._error(
+			"Error when writing to syslog",
+			struct_data={
+				"target": self._address,
+				"error": str(err),
+				"message": payload[offset:].decode("utf-8", "replace"),
+				"traceback": "".join(traceback.format_exception(err)),
+			},
+		)
+
+
+	def _flush_outbound(self):
+		"""Finish the in-progress frame, then queued frames.
+
+		Stop when the socket would block. A fatal stream error keeps the active
+		frame, closes the socket, and stops the flush; `_reset` rewinds that
+		frame so reconnect sends it from the beginning. A datagram error is
+		logged and dropped. `BlockingIOError` keeps the offset on this socket.
+		"""
+		while True:
+			if self._unsent is None:
+				if self._queue.empty():
+					return
+				self._unsent = self._queue.get_nowait()
+				self._unsent_offset = 0
+
+			started = self._unsent_offset
+			offset, err = self._write_from(self._unsent, started)
+			if err is not None and self._type == socket.SOCK_STREAM:
+				self._log_send_error(err, self._unsent, offset)
+				self._reset(reconnect=True)
+				return
+			if err is not None and offset == started:
+				# TODO: During application init or restart the socket can reject sends.
+				# This drops the frame and logs one error per record; keep the queue instead of flooding diagnostics.
+				failed = self._unsent
+				self._unsent = None
+				self._unsent_offset = 0
+				self._log_send_error(err, failed, started)
+				continue
+			if offset < len(self._unsent):
+				self._unsent_offset = offset
+				self._pause_for_backpressure()
+				if err is not None:
+					self._log_send_error(err, self._unsent, offset)
+				return
+			self._unsent = None
+			self._unsent_offset = 0
+
+
+	def _on_write(self):
+		"""Mark the connection ready, register the reader, and flush queued messages.
+
+		Steps:
+			1. Cancels any pending reconnect.
+			2. Removes the active writer callback and registers `_on_read`.
+			3. Resumes an in-progress frame from its send offset, then drains `_queue`.
+			4. On backpressure, keeps the unsent suffix and waits until the socket is writable
+				before any subsequent record is sent.
+		"""
+		self._cancel_reconnect()
+		sock = self._socket
+		if sock is None:
+			return
+		self._loop.remove_writer(sock)
+		self._loop.add_reader(sock, self._on_read)
+
+		self.acquire()
+		try:
+			self._write_ready = True
+			self._flush_outbound()
+		finally:
+			self.release()
 
 	def _on_read(self):
 		try:
-			_ = self._socket.recvfrom(1024)
-			# We receive "something" ... let's ignore that!
-			return
+			data, _ = self._socket.recvfrom(1024)
 		except Exception as e:
-			print("Error on the syslog socket '{}'".format(self._address), e, file=sys.stderr)
+			self._error("Error on the syslog socket", struct_data={"target": self._address, "error": str(e)})
+			return
+
+		if len(data) == 0 and self._type == socket.SOCK_STREAM:
+			# Peer closed the connection; the socket would stay readable forever otherwise
+			self._error("Syslog connection closed by peer", struct_data={"target": self._address})
+			self._reset(reconnect=True)
+		# We receive "something" ... let's ignore that!
 
 
 	def emit(self, record):
 		"""
-		This is the entry point for log entries.
+		Format, frame, and transmit or buffer a log record.
+
+		Behavior:
+			- Formatting: Encodes the formatted log record as UTF-8 bytes.
+			- Framing: Applies RFC 6587 octet-counting (`<byte_length> <message>`)
+				for stream sockets (`SOCK_STREAM`) to safely handle multiline
+				messages (e.g., tracebacks) without newline delimiter splitting.
+				Datagram sockets (`SOCK_DGRAM`) remain unframed.
+			- Delivery: Sends with `send` from a byte offset while `_write_ready` is True.
+				A short write keeps the unsent frame suffix and is resumed before any
+				later record. The message is buffered via `_enqueue` when the socket
+				is not ready, a frame is already in progress, or the send fails
+				before any byte of that frame is written.
 		"""
+		if self._reporting_error:
+			return
+
 		try:
 			msg = self.format(record).encode('utf-8')
+			if self._type == socket.SOCK_STREAM:
+				# BSD and macOS formats end with a NUL framing delimiter. Exception
+				# and stack text are appended after it, so it is not always the last byte.
+				nul = msg.rfind(b'\000')
+				if nul != -1 and (nul == len(msg) - 1 or msg[nul + 1:nul + 2] == b'\n'):
+					msg = msg[:nul] + msg[nul + 1:]
+				msg = ("{} ".format(len(msg))).encode('ascii') + msg
 
-			if self._write_ready:
-				try:
-					self._socket.sendall(msg)
-				except Exception as e:
-					print("Error when writing to syslog '{}'".format(self._address), e, file=sys.stderr)
+			if len(msg) > self._max_frame_size:
+				self._error("Error, the message exceeds max_frame_size, adjust via source or service configuration", struct_data={"target": self._address, "max_frame_size": str(self._max_frame_size)})
+				raise Exception
+
+			self.acquire()
+			try:
+				if self._write_ready and self._unsent is None:
+					offset, err = self._write_from(msg, 0)
+					if err is not None and offset == 0:
+						self._error("Error when writing to syslog", struct_data={"target": self._address, "error": str(err)})
+						self._enqueue(msg)
+					elif offset < len(msg):
+						self._unsent = msg
+						self._unsent_offset = offset
+						self._pause_for_backpressure()
+						if err is not None:
+							self._error("Error when writing to syslog", struct_data={"target": self._address, "error": str(err)})
+				else:
 					self._enqueue(msg)
-
-			else:
-				self._enqueue(msg)
+			finally:
+				self.release()
 
 
 		except Exception as e:
-			print("Error when emit to syslog '{}'".format(self._address), e, file=sys.stderr)
+			self._error("Error when emitting to syslog", struct_data={"target": self._address, "error": str(e)})
 			self.handleError(record)
 
 
