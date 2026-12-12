@@ -645,5 +645,7 @@ class FileSystemLibraryProvider(SimpleFileSystemLibraryProvider):
 			full_path = os.path.join(self.BasePath, name)
 			if os.path.normpath(full_path) == os.path.normpath(self.DisabledFilePath):
 				self.App.TaskService.schedule(self.Library._read_disabled(publish_changes=True))
+				
+			self.AggrEvents.append((wd, mask, cookie, name))
 
 		self.AggrTimer.restart(0.2)
