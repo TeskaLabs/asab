@@ -4,6 +4,7 @@
 
 ### Breaking Changes
 
+- `asab.library.ZooKeeperLibraryProvider`: Renamed public attributes `Zookeeper` → `ZooKeeper` and `ZookeeperContainer` → `ZooKeeperContainer` (#829)
 - Dropped Python 3.9 support; minimum version is 3.10; CI adds Python 3.14 and 3.15 (#827)
 - `asab.library`: Removed built-in library export; use ASAB Library service export APIs instead (#803)
 
@@ -16,6 +17,8 @@
 - `asab.library`: Reintroduced stable provider source IDs for cache paths and related metadata (#807)
 - `asab.library.GitProvider`: When `repodir` is set, isolate each provider clone under `repodir/<source_id>` (#807)
 - `asab.library.LibraryService`: `list(..., recursive=...)` accepts a positive `int` for bounded traversal; `False` / `True` list one level or the full subtree (#835)
+
+- `asab.library.ZooKeeperLibraryProvider`: Subscription and `/.disabled.yaml` change detection use ZooKeeper `PERSISTENT_RECURSIVE` watches. Removed `/.version.yaml` and directory hashing (#829)
 
 ### Fixes
 
