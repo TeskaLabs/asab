@@ -203,7 +203,9 @@ class ZooKeeperContainer(Configurable):
 					struct_data={"state": str(state), "node": connected_node, "session_id": session_id},
 				)
 
-		self.App.PubSub.publish_threadsafe("ZooKeeperContainer.state/{}!".format(state), self)
+		# Kazoo 2.11+ makes KazooState a (str, Enum); .format(state) would yield
+		# "KazooState.CONNECTED" and break PubSub subscriptions expecting "CONNECTED".
+		self.App.PubSub.publish_threadsafe("ZooKeeperContainer.state/{}!".format(state.value), self)
 
 
 	def _on_connected_at_proactor_thread(self):

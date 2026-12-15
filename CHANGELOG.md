@@ -5,16 +5,32 @@
 ### Breaking Changes
 
 - `asab.library.ZooKeeperLibraryProvider`: Renamed public attributes `Zookeeper` → `ZooKeeper` and `ZookeeperContainer` → `ZooKeeperContainer` (#829)
+- Dropped Python 3.9 support; minimum version is 3.10; CI adds Python 3.14 and 3.15 (#827)
+- `asab.library`: Removed built-in library export; use ASAB Library service export APIs instead (#803)
 
 ### Features
-- `asab.web.cors`: Removed redundant CORS headers and made CORS max age configurable (#816)
-- `asab.web.cors`: Rewrote web CORS with origin allowlist, credentials, and `WebContainer.enable_cors()` (#812)
+
+- `asab.storage.mongodb`: Optional `maxPoolSize`, `minPoolSize`, `maxIdleTimeMS`, and `waitQueueTimeoutMS` in the storage config section for Motor/PyMongo connection pools
+- `asab.web.cors`: Rewrote web CORS with origin allowlist, credentials, preflight handling, and `WebContainer.enable_cors()` (#812, #814)
+- `asab.web.cors`: Made CORS `Access-Control-Max-Age` configurable (#816)
+- `asab.logging.JSONFormatter`: Serialize log records with ISO8601 timestamps (#802)
+- `asab.library`: Reintroduced stable provider source IDs for cache paths and related metadata (#807)
+- `asab.library.GitProvider`: When `repodir` is set, isolate each provider clone under `repodir/<source_id>` (#807)
+- `asab.library.LibraryService`: `list(..., recursive=...)` accepts a positive `int` for bounded traversal; `False` / `True` list one level or the full subtree (#835)
 
 - `asab.library.ZooKeeperLibraryProvider`: Subscription and `/.disabled.yaml` change detection use ZooKeeper `PERSISTENT_RECURSIVE` watches. Removed `/.version.yaml` and directory hashing (#829)
 
 ### Fixes
 
+- `asab.library.CacheLibraryProvider`: Log actionable errors when the cache `.ready` file is missing, including Governator vs. in-progress population hints (#828)
 - `asab.library.ZooKeeperLibraryProvider`: Advance stored version after `/.version.yaml` change to avoid redundant library change checks (#823)
+- `asab.library`: Use subscription actual paths directly in library change detection
+- `asab.zookeeper.LeaderService`: Schedule leader election outside the ZooKeeper watch callback (#815)
+- `asab.api.DiscoveryService`: Prefer IPv4 or IPv6 advertisement addresses based on discovery client connectivity (#819)
+- `asab.web.auth.IdTokenAuthProvider`: Refresh JWKS public keys on every ZooKeeper connect (#818)
+- `asab.zookeeper`: Declare compatibility with Kazoo 2.11 (#833)
+- `asab.logging`: Syslog over TCP reconnects after dropped connections; safe non-blocking socket writes; RFC6587 octet-counting framing (#822)
+- `docs`: Document Git library provider pull interval configuration (#817)
 
 ---
 

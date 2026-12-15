@@ -8,3 +8,4 @@ from .test_crash.test_crash import *
 from .test_auth.test_access_control import *
 from .test_auth.test_authorization import *
 from .test_web.test_cors import *
+from .test_library.test_list_depth import TestLibraryListDepth  # noqa: F401
