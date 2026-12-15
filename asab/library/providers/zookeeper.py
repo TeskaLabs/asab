@@ -185,7 +185,6 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 
 		self.Subscriptions: typing.Set[typing.Tuple[typing.Union[str, tuple, None], str]] = set()
 		self.SubscriptionActualPaths: typing.Dict[typing.Tuple[typing.Union[str, tuple, None], str], typing.List[str]] = {}
-		self.InstalledWatchRoots: typing.Set[str] = set()
 
 
 	async def finalize(self, app):
@@ -223,33 +222,15 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 			return
 		self.App.TaskService.schedule(self.Library._read_disabled(publish_changes=True))
 
-	def _zk_reinstate_watch(self, path, watch, mode):
-		"""
-		Remove watches on `path`, then register `watch`.
-		"""
-		try:
-			self.ZooKeeper.Client.remove_all_watches(
-				path,
-				kazoo.protocol.states.WatcherType.ANY,
-			)
-		except kazoo.exceptions.NoWatcherError:
-			pass
-		except kazoo.exceptions.ZookeeperError:
-			L.warning(
-				"Failed to remove watches on `{}`".format(path),
-				struct_data={"path": path},
-			)
-		self.ZooKeeper.Client.add_watch(path, watch, mode)
-
 	async def _install_disabled_watch(self):
 		"""
-		Register a persistent watch on `/.disabled.yaml` (remove first on reconnect).
+		Register a persistent watch on `/.disabled.yaml`.
 		"""
 		if self.ZooKeeper is None:
 			return
 
 		def install():
-			self._zk_reinstate_watch(
+			self.ZooKeeper.Client.add_watch(
 				self.DisabledNodePath,
 				self._on_disabled_changed,
 				kazoo.protocol.states.AddWatchMode.PERSISTENT,
@@ -283,7 +264,7 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 			return
 
 		def install():
-			self._zk_reinstate_watch(
+			self.ZooKeeper.Client.add_watch(
 				self.TenantsPath,
 				self._on_tenants_discovery,
 				kazoo.protocol.states.AddWatchMode.PERSISTENT_RECURSIVE,
@@ -574,23 +555,19 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 			if not zk_root:
 				zk_root = "/"
 
-			if zk_root in self.InstalledWatchRoots:
-				return
-
 			def install():
 				# Kazoo invokes the watch callback with only `event`. This callable is stored
 				# on the client and binds `subscribed_path` to the ZK watch at install time.
 				def on_watch(event, subscribed_path=subscribed_path):
 					self._on_library_changed(event, subscribed_path)
 
-				self._zk_reinstate_watch(
+				self.ZooKeeper.Client.add_watch(
 					zk_root,
 					on_watch,
 					kazoo.protocol.states.AddWatchMode.PERSISTENT_RECURSIVE,
 				)
 
 			await self.ZooKeeper.ProactorService.execute(install)
-			self.InstalledWatchRoots.add(zk_root)
 
 		if target in {None, "global"}:
 			try:
@@ -658,8 +635,6 @@ class ZooKeeperLibraryProvider(LibraryProviderABC):
 		"""
 		if self.ZooKeeper is None:
 			return
-
-		self.InstalledWatchRoots.clear()
 
 		for (target, path) in list(self.Subscriptions):
 			await self._install_subscription_watch(target, path)
