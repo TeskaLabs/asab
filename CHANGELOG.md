@@ -4,7 +4,6 @@
 
 ### Breaking Changes
 
-- Dropped Python 3.9 support; minimum version is 3.10, CI adds 3.14 and 3.15 (#827)
 - `asab.library.ZooKeeperLibraryProvider`: Renamed public attributes `Zookeeper` → `ZooKeeper` and `ZookeeperContainer` → `ZooKeeperContainer` (#829)
 
 ### Features
