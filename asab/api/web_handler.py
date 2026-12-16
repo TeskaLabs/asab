@@ -10,7 +10,7 @@ from ..web.tenant import NO_TENANT_ROUTES
 
 class APIWebHandler(object):
 
-	def __init__(self, api_svc, webapp, log_handler):
+	def __init__(self, api_svc, webapp, log_handler, pubsub_handler=None):
 		self.App = api_svc.App
 		self.ApiService = api_svc
 
@@ -21,10 +21,21 @@ class APIWebHandler(object):
 		webapp.router.add_get("/asab/v1/logs", log_handler.get_logs)
 		webapp.router.add_get("/asab/v1/logws", log_handler.ws)
 
+		if pubsub_handler is not None:
+			webapp.router.add_get("/asab/v1/pubsub", pubsub_handler.get_events)
+			webapp.router.add_get("/asab/v1/pubsubws", pubsub_handler.ws)
+
 		webapp.router.add_get("/asab/v1/changelog", self.changelog)
 		webapp.router.add_get("/asab/v1/manifest", self.manifest)
 
-		NO_TENANT_ROUTES.update({"/asab/v1/logs", "/asab/v1/logws", "/asab/v1/changelog", "/asab/v1/manifest"})
+		NO_TENANT_ROUTES.update({
+			"/asab/v1/logs",
+			"/asab/v1/logws",
+			"/asab/v1/changelog",
+			"/asab/v1/manifest",
+		})
+		if pubsub_handler is not None:
+			NO_TENANT_ROUTES.update({"/asab/v1/pubsub", "/asab/v1/pubsubws"})
 
 
 	@noauth

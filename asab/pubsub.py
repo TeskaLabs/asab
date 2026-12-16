@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import datetime
 import weakref
 import functools
 import typing
@@ -19,6 +20,9 @@ class PubSub(object):
 	def __init__(self, app):
 		self.Subscribers = {}
 		self.Loop = app.Loop
+		self._history_buffer = None
+		self._history_buffer_size = 0
+		self._history_listener = None
 
 
 	def subscribe(self, message_type: str, callback: typing.Callable):
@@ -52,6 +56,68 @@ class PubSub(object):
 			self.Subscribers[message_type] = [callback]
 		else:
 			self.Subscribers[message_type].append(callback)
+
+
+	def enable_history(self, buffer_size: int = 100):
+		"""
+		Record published messages in an in-memory ring buffer for inspection (e.g. via ASAB API).
+		"""
+		if buffer_size < 1:
+			raise ValueError("buffer_size must be at least 1")
+		self._history_buffer_size = buffer_size
+		if self._history_buffer is None:
+			self._history_buffer = []
+
+
+	def get_history(self):
+		"""
+		Return a copy of buffered PubSub events (oldest to newest).
+		"""
+		if self._history_buffer is None:
+			return []
+		return list(self._history_buffer)
+
+
+	def set_history_listener(self, listener: typing.Optional[typing.Callable]):
+		"""
+		Register a callback invoked synchronously after each event is appended to the history buffer.
+
+		The callback receives the same dictionary entry as returned from `get_history()`.
+		"""
+		self._history_listener = listener
+
+
+	def _append_history(self, message_type: str, args: tuple, kwargs: dict, asynchronously: bool):
+		if self._history_buffer is None:
+			return
+
+		entry = {
+			"t": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+			"message_type": message_type,
+			"args": [_serialize_pubsub_value(arg) for arg in args],
+		}
+
+		if kwargs:
+			entry["kwargs"] = {
+				key: _serialize_pubsub_value(value)
+				for key, value in kwargs.items()
+			}
+
+		if asynchronously:
+			entry["asynchronously"] = True
+
+		if len(self._history_buffer) >= self._history_buffer_size:
+			del self._history_buffer[0]
+		self._history_buffer.append(entry)
+
+		if self._history_listener is not None:
+			try:
+				self._history_listener(entry)
+			except Exception:
+				L.exception(
+					"Error in PubSub history listener",
+					struct_data={"message_type": message_type},
+				)
 
 
 	def subscribe_all(self, obj):
@@ -191,6 +257,7 @@ class PubSub(object):
 		"""
 
 		asynchronously = kwargs.pop('asynchronously', False)
+		self._append_history(message_type, args, kwargs, asynchronously)
 
 		if asynchronously:
 			for callback in self._callback_iter(message_type):
@@ -289,6 +356,33 @@ def _deliver_async(loop, callback, message_type, *args, **kwargs):
 	task = asyncio.create_task(callback(message_type, *args, **kwargs))
 	task.set_name("asab.PubSub.{}".format(message_type))
 	task.add_done_callback(_deliver_async_exited)
+
+
+def _serialize_pubsub_value(value):
+	if value is None or isinstance(value, (bool, int, float, str)):
+		return value
+
+	if isinstance(value, bytes):
+		try:
+			return value.decode("utf-8")
+		except UnicodeDecodeError:
+			return repr(value)
+
+	if isinstance(value, (list, tuple, set, frozenset)):
+		return [_serialize_pubsub_value(item) for item in value]
+
+	if isinstance(value, dict):
+		return {
+			str(key): _serialize_pubsub_value(item)
+			for key, item in value.items()
+		}
+
+	if isinstance(value, datetime.datetime):
+		if value.tzinfo is None:
+			return value.isoformat() + "Z"
+		return value.isoformat()
+
+	return repr(value)
 
 
 class Subscriber(object):

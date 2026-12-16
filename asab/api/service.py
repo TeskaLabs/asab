@@ -9,6 +9,7 @@ from .. import Service, Config
 from ..utils import running_in_container
 from .web_handler import APIWebHandler
 from .log import WebApiLoggingHandler
+from .pubsub import WebApiPubSubHandler
 from .doc import DocWebHandler
 from .discovery import DiscoveryService
 
@@ -147,7 +148,13 @@ class ApiService(Service):
 		self.Logging = logging.getLogger()
 		self.Logging.addHandler(self.APILogHandler)
 
-		self.WebHandler = APIWebHandler(self, self.WebContainer.WebApp, self.APILogHandler)
+		self.APIPubSubHandler = WebApiPubSubHandler(self.App)
+		self.WebHandler = APIWebHandler(
+			self,
+			self.WebContainer.WebApp,
+			self.APILogHandler,
+			self.APIPubSubHandler,
+		)
 
 		self.DocWebHandler = DocWebHandler(self, self.App, self.WebContainer)
 
