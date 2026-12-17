@@ -33,7 +33,7 @@ def require(*resources):
 
 		@functools.wraps(handler)
 		async def _require_resource_access_wrapper(*args, **kwargs):
-			authz = Authz.get()
+			authz = Authz.get(None)
 			if authz is None:
 				raise AccessDeniedError(message="Authorization context is not set")
 
@@ -62,7 +62,7 @@ def require_superuser(handler):
 	"""
 	@functools.wraps(handler)
 	async def _require_superuser_access_wrapper(*args, **kwargs):
-		authz = Authz.get()
+		authz = Authz.get(None)
 		if authz is None:
 			raise AccessDeniedError(message="Authorization context is not set")
 

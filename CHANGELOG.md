@@ -9,6 +9,8 @@
 
 ### Features
 
+- `asab.api`: `GET /asab/v1/pubsub` and `GET /asab/v1/pubsubws` expose buffered and live PubSub events (`message_type`, args, kwargs, timestamp)
+- `asab.PubSub`: Optional in-memory publish history via `enable_history()` for debugging and the ASAB API
 - `asab.storage.mongodb`: Optional `maxPoolSize`, `minPoolSize`, `maxIdleTimeMS`, and `waitQueueTimeoutMS` in the storage config section for Motor/PyMongo connection pools
 - `asab.web.cors`: Rewrote web CORS with origin allowlist, credentials, preflight handling, and `WebContainer.enable_cors()` (#812, #814)
 - `asab.web.cors`: Made CORS `Access-Control-Max-Age` configurable (#816)
