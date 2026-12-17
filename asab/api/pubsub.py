@@ -32,12 +32,17 @@ class WebApiPubSubHandler(object):
 
 	async def _on_stop(self, _message_type, *_args, **_kwargs):
 		for ws in list(self.WebSockets):
-			await ws.send_json({
-				"t": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-				"message_type": "Application.stop!",
-				"args": [],
-			})
-			await ws.close()
+			try:
+				await ws.send_json({
+					"t": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+					"message_type": "Application.stop!",
+					"args": [],
+				})
+				await ws.close()
+			except Exception:
+				L.debug("Failed to notify PubSub WebSocket client about application stop.", exc_info=True)
+			finally:
+				self.WebSockets.discard(ws)
 
 	@require(LOG_ACCESS_RESOURCE_ID)
 	@allow_no_tenant
@@ -127,10 +132,14 @@ class WebApiPubSubHandler(object):
 					break
 
 		finally:
-			self.WebSockets.remove(ws)
+			self.WebSockets.discard(ws)
 
 		return ws
 
 	async def _send_ws(self, entry):
-		for ws in self.WebSockets:
-			await ws.send_json(entry)
+		for ws in list(self.WebSockets):
+			try:
+				await ws.send_json(entry)
+			except Exception:
+				L.debug("Failed to send PubSub event to a WebSocket client.", exc_info=True)
+				self.WebSockets.discard(ws)

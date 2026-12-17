@@ -44,6 +44,23 @@ class PubSubHistoryTest(unittest.TestCase):
 		self.assertEqual(seen[0]["message_type"], "Ping!")
 		self.assertEqual(seen[0]["args"], [1])
 
+	def test_publish_delivers_when_history_serialization_fails(self):
+		app = _AppStub()
+		pubsub = PubSub(app)
+		pubsub.enable_history(10)
+		delivered = []
+
+		def on_event(message_type, payload):
+			delivered.append(message_type)
+
+		pubsub.subscribe("Cycle!", on_event)
+		cyclic = []
+		cyclic.append(cyclic)
+		pubsub.publish("Cycle!", cyclic)
+
+		self.assertEqual(delivered, ["Cycle!"])
+		self.assertEqual(pubsub.get_history(), [])
+
 
 if __name__ == "__main__":
 	unittest.main()

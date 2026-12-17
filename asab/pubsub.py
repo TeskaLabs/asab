@@ -257,7 +257,13 @@ class PubSub(object):
 		"""
 
 		asynchronously = kwargs.pop('asynchronously', False)
-		self._append_history(message_type, args, kwargs, asynchronously)
+		try:
+			self._append_history(message_type, args, kwargs, asynchronously)
+		except Exception:
+			L.exception(
+				"Failed to record PubSub event in the history buffer; subscribers are still notified.",
+				struct_data={'message_type': message_type},
+			)
 
 		if asynchronously:
 			for callback in self._callback_iter(message_type):
